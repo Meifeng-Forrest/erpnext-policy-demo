@@ -125,6 +125,141 @@ Create an API key in ERPNext:
 
 Do not hard-code API secrets in prompts or source code.
 
+## 外部软件接入指令
+
+推荐让外部软件、智能体、BI 工具或自动化脚本通过 ERPNext REST API 读取和写入数据。不要直接连接 MariaDB/MySQL 数据库，除非只是做只读备份分析；ERPNext 的业务规则、权限、字段校验和单据状态都在应用层处理，绕过 REST API 直接写数据库容易造成单据不一致。
+
+### 连接参数
+
+请把以下参数配置到外部软件的连接设置或密钥管理器中：
+
+```text
+Base URL: http://localhost:8080
+Auth Type: API Token
+Header: Authorization: token <api_key>:<api_secret>
+Content-Type: application/json
+Demo Policy Code: PRMF-2025-0115-0088
+Main Doctype: Sales Invoice
+```
+
+如果同事在另一台电脑访问，需要把 `localhost` 替换成运行 ERPNext 的机器 IP 或域名，例如：
+
+```text
+http://192.168.1.23:8080
+```
+
+### 连接测试
+
+外部软件接入前先调用健康检查：
+
+```bash
+curl -sS "http://localhost:8080/api/method/ping"
+```
+
+返回下面结果表示平台可访问：
+
+```json
+{"message":"pong"}
+```
+
+再用 Token 测试读取当前登录用户：
+
+```bash
+curl -sS "http://localhost:8080/api/method/frappe.auth.get_logged_user" \
+  -H "Authorization: token <api_key>:<api_secret>"
+```
+
+### 智能问数推荐接口
+
+外部 Agent 做问数时，优先调用聚合接口，不需要自己理解所有 ERPNext 表结构：
+
+```text
+GET /api/method/erpnext.utilities.policy_calculator_demo.get_policy_demo_payload
+```
+
+参数：
+
+```text
+policy_code=PRMF-2025-0115-0088
+```
+
+示例：
+
+```bash
+curl -sS \
+  "http://localhost:8080/api/method/erpnext.utilities.policy_calculator_demo.get_policy_demo_payload?policy_code=PRMF-2025-0115-0088" \
+  -H "Authorization: token <api_key>:<api_secret>"
+```
+
+这个接口会返回政策、经销商、产品、季度指标、实际植入、PIS 达成率、季度奖励、年度追补等已整理好的数据，适合直接喂给外部 Agent 回答业务问题。
+
+### 通用单据查询
+
+如果外部软件需要直接查询 ERPNext 单据，使用 Resource API：
+
+```text
+GET /api/resource/<DocType>
+GET /api/resource/<DocType>/<Document Name>
+```
+
+查询本演示政策下的四张销售发票：
+
+```bash
+curl -sS \
+  'http://localhost:8080/api/resource/Sales%20Invoice?fields=["name","customer","posting_date","policy_code","policy_period","policy_target_implants","policy_actual_implants","policy_unit_price","policy_pis_purchase_rate","policy_pis_implant_rate","policy_reward_amount","policy_gift_qty"]&filters=[["Sales Invoice","policy_code","=","PRMF-2025-0115-0088"]]' \
+  -H "Authorization: token <api_key>:<api_secret>"
+```
+
+读取单张发票完整内容：
+
+```bash
+curl -sS \
+  "http://localhost:8080/api/resource/Sales%20Invoice/HW-POLICY-SINV-Q1-2025" \
+  -H "Authorization: token <api_key>:<api_secret>"
+```
+
+### 写入或更新演示数据
+
+外部软件如需重新生成演示数据，调用种子接口即可：
+
+```bash
+curl -sS -X POST \
+  "http://localhost:8080/api/method/erpnext.utilities.policy_calculator_demo.seed_demo_data" \
+  -H "Authorization: token <api_key>:<api_secret>" \
+  -H "Content-Type: application/json"
+```
+
+如需更新单张销售发票上的演示字段，可使用 `PUT /api/resource/Sales Invoice/<name>`。示例：更新 Q1 实际植入数：
+
+```bash
+curl -sS -X PUT \
+  "http://localhost:8080/api/resource/Sales%20Invoice/HW-POLICY-SINV-Q1-2025" \
+  -H "Authorization: token <api_key>:<api_secret>" \
+  -H "Content-Type: application/json" \
+  --data '{"policy_actual_implants":95}'
+```
+
+更新后再调用 `calculate_policy_reward` 重新计算政策奖励。
+
+### 外部 Agent 工具定义建议
+
+给外部 Agent 配置工具时，至少提供这三个动作：
+
+```text
+1. ping_erpnext
+   GET http://localhost:8080/api/method/ping
+
+2. get_policy_demo_payload
+   GET http://localhost:8080/api/method/erpnext.utilities.policy_calculator_demo.get_policy_demo_payload
+   query: policy_code
+
+3. calculate_policy_reward
+   GET http://localhost:8080/api/method/erpnext.utilities.policy_calculator_demo.calculate_policy_reward
+   query: policy_code, force_annual_trace
+```
+
+Agent 回答时应说明数据来源，例如引用 `Sales Invoice HW-POLICY-SINV-Q1-2025`、`Promotional Scheme PRMF-2025-0115-0088`，不要只给结论。
+
 ### Health Check
 
 ```bash
